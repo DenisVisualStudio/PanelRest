@@ -15,6 +15,8 @@ final class RealInput: ObservableObject {
     static let shared = RealInput()
     @Published private(set) var hasPermission = CGPreflightListenEventAccess()
     private var tap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    private var tapDisabledChecks = 0
     /// 没有「输入监控」权限时用的全局鼠标监听（系统允许，无需权限；键盘需要权限才收得到）
     private var mouseMonitor: Any?
     private var permTimer: Timer?
@@ -26,7 +28,38 @@ final class RealInput: ObservableObject {
     /// 锁屏（屏保要求密码、⌃⌘Q 等）期间监听可能收不到事件，改用 HID 空闲计时兜底
     private(set) var screenLocked = false
 
+    // —— 只用来推迟「自动黑屏」的宽松记录：宁可多算，绝不能漏算（2026-11-29 用户在用键盘修图时被黑屏）——
+    /// 最近一次有人在用（事件监听确认的真实输入，或物理设备直接发来的信号，两条路任一条即可）
+    private(set) var lastActivityAt = Date()
+    /// 最近一次亲手按键
+    private(set) var lastKeyAt = Date.distantPast
+    /// 事件监听最近一次收到任何事件（含 AI 模拟的），用来判断监听是否还活着
+    private var lastTapEventAt = Date()
+    var secondsSinceActivity: Double { Date().timeIntervalSince(lastActivityAt) }
+    var secondsSinceKey: Double { Date().timeIntervalSince(lastKeyAt) }
+    /// 事件监听在工作（能看到键盘）；没有它时自动黑屏改看系统空闲时间
+    var seesKeyboard: Bool { tap != nil }
+
+    func noteActivity(key: Bool = false) {
+        lastActivityAt = Date()
+        if key { lastKeyAt = lastActivityAt }
+    }
+
+    /// 兜底：系统说刚刚有输入，但事件监听和物理设备监听都没看到 → 我们的监听瞎了，按「有人在用」算。
+    /// AI 的模拟事件会被事件监听看到（记在 lastTapEventAt），不会走到这里。
+    func countUnseenSystemInput() {
+        let sys = Self.hidIdle()
+        guard sys < 3 else { return }
+        let now = Date()
+        let slack = sys + 1.5
+        if now.timeIntervalSince(lastTapEventAt) > slack, now.timeIntervalSince(PhysicalHID.shared.lastActiveAt) > slack {
+            if debugInput { print("system input unseen by tap and HID → counted as activity") }
+            noteActivity(key: true)
+        }
+    }
+
     private static let moveTypes: Set<CGEventType> = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+    private static let livenessOnly: Set<CGEventType> = [.keyUp, .flagsChanged, .leftMouseUp, .rightMouseUp, .otherMouseUp]
 
     func start() {
         PhysicalHID.shared.start()
@@ -38,9 +71,21 @@ final class RealInput: ObservableObject {
         // 只在锁屏时用 HID 空闲计时兜底（锁屏时 AI 无法操作，且用户需要看到登录界面）。
         // 平时绝不用它：AI 的模拟事件也会重置这个计时，会误点亮屏幕。
         lockedFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self, self.screenLocked else { return }
+            guard let self else { return }
             let b = Blackout.shared
-            if b.active, Self.hidIdle() < Date().timeIntervalSince(b.armedAt) { b.realInputDetected() }
+            guard b.active else { return }
+            if self.screenLocked {
+                if Self.hidIdle() < Date().timeIntervalSince(b.armedAt) { b.realInputDetected() }
+                return
+            }
+            // 兜底唤醒（2026-11-29 加，屏幕绝不能黑着叫不醒）：系统说刚有输入（0.05–0.3 秒前），
+            // 而事件监听在那前后没看到任何程序模拟的事件 → 只能是人碰的，不管是哪种设备、走哪条驱动。
+            // AI 的模拟事件会被事件监听看到（lastSyntheticAt），不会走到这里。
+            let sys = Self.hidIdle(), now = Date()
+            if sys >= 0.05, sys < 0.3, now.timeIntervalSince(self.lastSyntheticAt) > sys + 0.4 {
+                if debugInput { print("fallback wake: system input \(sys)s ago, no synthetic event near it") }
+                b.realInputDetected()
+            }
         }
     }
 
@@ -52,6 +97,17 @@ final class RealInput: ObservableObject {
     func refresh() {
         let ok = CGPreflightListenEventAccess()
         if ok != hasPermission { hasPermission = ok }
+        // 事件监听可能被系统悄悄停用（睡眠唤醒、主线程卡顿后）：每 2 秒体检，停了就重开，重开不了就重建
+        if let t = tap, !CGEvent.tapIsEnabled(tap: t) {
+            tapDisabledChecks += 1
+            if debugInput { print("event tap found disabled (\(tapDisabledChecks))") }
+            if tapDisabledChecks < 2 {
+                CGEvent.tapEnable(tap: t, enable: true)
+            } else {
+                if let src = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
+                CFMachPortInvalidate(t); tap = nil; tapSource = nil; tapDisabledChecks = 0
+            }
+        } else { tapDisabledChecks = 0 }
         if ok && tap == nil { createTap() }
         if ok { PhysicalHID.shared.start() }
         if tap != nil {
@@ -78,15 +134,26 @@ final class RealInput: ObservableObject {
 
     /// 真实硬件事件 eventSourceUnixProcessID == 0；AI 等程序模拟的事件带着发出它的进程号
     fileprivate func process(_ type: CGEventType, _ event: CGEvent) {
+        lastTapEventAt = Date()
         let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
-        guard pid == 0 else {
+        // 数位板、鼠标厂商的驱动会接管设备、用自己的进程重新发事件（实测 Wacom_IOManager）：这也是人手在动
+        let fromDriver = pid != 0 && Self.isDeviceDriver(pid_t(pid))
+        if pid != 0 && !fromDriver { lastSyntheticAt = Date() }
+        // 松键、松鼠标、修饰键只用来确认监听还活着，不参与唤醒判断
+        guard !Self.livenessOnly.contains(type) else { return }
+        guard pid == 0 || fromDriver else {
             if debugInput { print("synthetic input ignored type=\(type.rawValue) pid=\(pid)") }
             if Self.moveTypes.contains(type) { lastFakeMoveAt = Date() }
             return
         }
+        if fromDriver { markReal(type, event.location); return }
         // 第二道关：事件自称来自硬件，还得物理设备（USB / 蓝牙键鼠、触控板）真的发过信号。
         // 有些 AI 工具的模拟事件不带进程号，靠这一条拦下。设备信号可能比事件晚到，稍等再判断一次。
         let loc = event.location
+        // 触控板手势事件（类型 29）只有多点触控硬件发得出来，程序模拟不了：它本身就是物理信号。
+        // 2026-11-29 实测妙控板的触摸在 IOHIDManager 里收不到，键盘一被看到（everSeen）后触控板的事件就全被拦下，
+        // 既不能唤醒也触发不了触发角。
+        if type.rawValue == 29 { PhysicalHID.shared.touchGestureSeen(); physicalSignal() }
         if PhysicalHID.shared.recentlyActive { markReal(type, loc); return }
         // 设备信号还没到：先记下，信号一到（0.5 秒内）立即确认，不再固定等待
         pending = (Date(), type, loc)
@@ -96,6 +163,24 @@ final class RealInput: ObservableObject {
             if PhysicalHID.shared.recentlyActive { self.markReal(p.type, p.loc) }
             else if debugInput { print("pid0 but no physical HID → ignored type=\(p.type.rawValue)") }
         }
+    }
+
+    /// 最近一次程序（AI 等）模拟的事件
+    private(set) var lastSyntheticAt = Date.distantPast
+    private var driverPids: [pid_t: Bool] = [:]
+    /// 输入设备厂商的驱动 / 改键程序：按程序路径认，不绑定具体型号
+    private static let driverHints = ["wacom", "tabletdriver", "pentablet", "huion", "xp-pen", "xppen", "ugee", "gaomon", "veikk",
+                                      "logi", "karabiner", "3dconnexion", "3dx", "steermouse", "bettermouse", "linearmouse", "razer", "kensington"]
+    private static func isDeviceDriver(_ pid: pid_t) -> Bool {
+        let me = RealInput.shared
+        if let known = me.driverPids[pid] { return known }
+        var buf = [CChar](repeating: 0, count: 4096)
+        let path = proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf).lowercased() : ""
+        let yes = driverHints.contains { path.contains($0) }
+        if me.driverPids.count > 500 { me.driverPids.removeAll() }
+        me.driverPids[pid] = yes
+        if debugInput { print("event source pid=\(pid) \(path) → \(yes ? "device driver (real)" : "program (ignored)")") }
+        return yes
     }
 
     /// 自称来自硬件、正在等物理设备信号确认的事件
@@ -111,6 +196,7 @@ final class RealInput: ObservableObject {
     private func markReal(_ type: CGEventType, _ loc: CGPoint) {
         if debugInput { print("real input type=\(type.rawValue) active=\(Blackout.shared.active)") }
         lastRealAt = Date()
+        noteActivity(key: type == .keyDown)
         if Self.moveTypes.contains(type) { lastRealLoc = loc }
         if Blackout.shared.active { Blackout.shared.realInputDetected() }
     }
@@ -118,6 +204,7 @@ final class RealInput: ObservableObject {
     private func createTap() {
         let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
                                     .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .keyDown]
+                                    + Array(Self.livenessOnly)
         var mask: CGEventMask = types.reduce(0) { $0 | (1 << $1.rawValue) }
         mask |= (1 << 29) // 触控板手势
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
@@ -130,7 +217,10 @@ final class RealInput: ObservableObject {
             }
             return Unmanaged.passUnretained(event)
         }, userInfo: nil)
-        if let tap { CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes) }
+        if let tap {
+            tapSource = CFMachPortCreateRunLoopSource(nil, tap, 0)
+            CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes)
+        }
     }
 }
 
@@ -150,7 +240,17 @@ final class PhysicalHID {
     private var everSeen = false
 
     /// 最近 0.5 秒内物理设备有输入；监听不可用时视为通过
-    var recentlyActive: Bool { !working || !everSeen || Date().timeIntervalSince(lastActiveAt) < 0.5 }
+    var recentlyActive: Bool { !working || !everSeen || Date().timeIntervalSince(lastActiveAt) < 0.5 || keyHeld }
+
+    /// 系统事件里出现了触控板手势：等同于物理设备信号
+    func touchGestureSeen() { lastActiveAt = Date() }
+
+    /// 正按住没松开的键。按住方向键连续翻片时设备只在按下那一刻发一次信号，
+    /// 之后系统的连发事件也得算亲手操作（以前 0.5 秒后就不算了）。
+    private var heldKeys: Set<UInt64> = []
+    private var lastKeyDownAt = Date.distantPast
+    /// 漏掉松键信号时最多信 2 分钟，免得一直当作按着
+    private var keyHeld: Bool { !heldKeys.isEmpty && Date().timeIntervalSince(lastKeyDownAt) < 120 }
 
     func start() {
         guard !working else { return }
@@ -219,10 +319,21 @@ final class PhysicalHID {
         let touch = k.touchpad && page == 0xFF00
         // 只认按键、移动、滚动、触控；忽略其他厂商自定义的周期性上报
         guard touch || [kHIDPage_GenericDesktop, kHIDPage_KeyboardOrKeypad, kHIDPage_Button, kHIDPage_Digitizer, kHIDPage_Consumer].contains(page) else { return }
+        let now = Date()
+        if page == kHIDPage_KeyboardOrKeypad {
+            let usage = UInt64(IOHIDElementGetUsage(el))
+            let id = UInt64(UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque().hashValue)) << 16 | (usage & 0xFFFF)
+            if IOHIDValueGetIntegerValue(value) != 0, usage >= 4, usage <= 0xE7 { heldKeys.insert(id); lastKeyDownAt = now }
+            else { heldKeys.remove(id) }
+        }
         if touch { guard IOHIDValueGetLength(value) > 0 else { return } }
         else { guard IOHIDValueGetIntegerValue(value) != 0 else { return } }
-        let now = Date()
         lastActiveAt = now
+        // 物理设备的信号本身就是「有人在用」：直接推迟自动黑屏，不依赖事件监听那条路
+        RealInput.shared.noteActivity(key: page == kHIDPage_KeyboardOrKeypad)
+        if debugInput, page == kHIDPage_KeyboardOrKeypad {
+            print("HID key signal from \(Self.prop(device, kIOHIDProductKey) ?? "?") usage=\(IOHIDElementGetUsage(el)) value=\(IOHIDValueGetIntegerValue(value))")
+        }
         if !everSeen { everSeen = true; if debugInput { print("PhysicalHID first signal from", Self.prop(device, kIOHIDProductKey) ?? "?") } }
         RealInput.shared.physicalSignal()
         guard Blackout.shared.active else { return }
@@ -241,7 +352,8 @@ final class HotCorner {
     static let shared = HotCorner()
     private var timer: Timer?
     private var enteredAt: Date?
-    private var needsLeave = false   // 触发过后必须先离开角落才能再次触发
+    private var arrivedAt: Date?     // 光标进入角落的时间
+    private var needsLeave = false   // 触发过或被否决后，必须先离开角落再回来才能触发
 
     func start() {
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
@@ -249,17 +361,41 @@ final class HotCorner {
         timer = t
     }
 
+    /// 只有「亲手把鼠标移到角落并停住」那一次才触发；光标一直停在角落不会反复触发。
+    /// 2026-11-29 修：以前 needsLeave 会被「光标不是亲手移的」这个瞬时判断清掉（比如数位板驱动、AI 发了一次模拟移动），
+    /// 光标停在角落时就会再次黑屏，哪怕用户正在打字。现在只有光标真的离开角落才清。
     private func tick() {
         let s = Settings.shared
-        guard s.hotCorner != .off else { enteredAt = nil; return }
-        let inCorner = Self.isInCorner(NSEvent.mouseLocation, s.hotCorner, display: s.displayName) && cursorFromRealMove()
-        if !inCorner { enteredAt = nil; needsLeave = false; return }
-        if Blackout.shared.active || needsLeave { return }
-        if enteredAt == nil { enteredAt = Date() }
-        if Date().timeIntervalSince(enteredAt!) >= s.cornerDelay {
+        guard s.hotCorner != .off else { enteredAt = nil; arrivedAt = nil; return }
+        guard Self.isInCorner(NSEvent.mouseLocation, s.hotCorner, display: s.displayName) else {
+            enteredAt = nil; arrivedAt = nil; needsLeave = false; return
+        }
+        if needsLeave { return }
+        func veto(_ why: String = "") {
+            if debugInput, !why.isEmpty { print("corner veto: \(why)") }
             needsLeave = true; enteredAt = nil
+        }
+        // 黑屏时光标就在角落（快捷键 / 定时触发的）：唤醒后不能马上又黑
+        if Blackout.shared.active { veto("already black"); return }
+        let now = Date()
+        if arrivedAt == nil { arrivedAt = now; if debugInput { print("corner arrived") } }
+        // 正在用键盘：不触发（到达前 0.5 秒内或停留期间按过键）
+        if RealInput.shared.lastKeyAt > arrivedAt!.addingTimeInterval(-0.5) { veto("key \(RealInput.shared.secondsSinceKey)s ago"); return }
+        if enteredAt == nil {
+            // 真实移动的确认可能晚到一点，最多等 1 秒；等不到说明不是亲手移过来的
+            if cursorFromRealMove() { enteredAt = arrivedAt }
+            else { if now.timeIntervalSince(arrivedAt!) > 1 { veto("not a real move: \(realMoveDebug())") }; return }
+        } else if !cursorFromRealMove() { veto("moved by program during dwell: \(realMoveDebug())"); return }
+        if now.timeIntervalSince(enteredAt!) >= s.cornerDelay {
+            veto()
             Blackout.shared.start()
         }
+    }
+
+    private func realMoveDebug() -> String {
+        let r = RealInput.shared
+        let cur = CGEvent(source: nil)?.location ?? .zero
+        return "cur=\(cur) lastReal=\(r.lastRealLoc) fakeMove=\(Date().timeIntervalSince(r.lastFakeMoveAt))s ago"
     }
 
     /// 光标当前位置必须就是最后一次真实鼠标移动的位置；AI 模拟移动或瞬移过去的对不上
@@ -382,8 +518,13 @@ final class IdleWatcher {
         guard s.idleAutoBlackout else { return }
         // 播放视频、演示等期间系统也不会关屏：同样当作「有人在看」，结束后重新计时
         if !Blackout.shared.active && Self.otherAppKeepsDisplayOn() { lastBlockedAt = Date() }
-        let idle = min(RealInput.shared.secondsSinceRealInput, Date().timeIntervalSince(lastBlockedAt))
-        if debugInput { print(String(format: "idle tick: real=%.0fs blocked=%.0fs need=%ds", RealInput.shared.secondsSinceRealInput, Date().timeIntervalSince(lastBlockedAt), s.idleMinutes * 60)) }
+        // 「有人在用」宁可多算：物理设备信号、事件监听确认的输入任一条都算；
+        // 两条监听都没看到而系统说有输入，也算；看不到键盘（没有输入监控权限）时直接看系统空闲时间。
+        let r = RealInput.shared
+        r.countUnseenSystemInput()
+        var idle = min(r.secondsSinceActivity, Date().timeIntervalSince(lastBlockedAt))
+        if !r.seesKeyboard { idle = min(idle, RealInput.hidIdle()) }
+        if debugInput { print(String(format: "idle tick: idle=%.0fs activity=%.0fs system=%.0fs seesKeyboard=%d need=%ds", idle, r.secondsSinceActivity, RealInput.hidIdle(), r.seesKeyboard ? 1 : 0, s.idleMinutes * 60)) }
         if idle < Double(s.idleMinutes * 60) { firedForThisIdle = false; return }
         if !firedForThisIdle && !Blackout.shared.active {
             firedForThisIdle = true

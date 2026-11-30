@@ -54,6 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         LoginItem.apply()
         #endif
         if !Settings.shared.onboardingDone || CommandLine.arguments.contains("--onboarding") { showOnboarding() }
+        // 引导已看过但「输入监控」没生效（授权失效、换签名后对不上）：键盘会完全看不见，启动时再申请一次。
+        // 系统只会弹一次窗，之后这个调用不打扰用户。
+        else if !CGPreflightListenEventAccess() { RealInput.shared.requestPermission() }
         if CommandLine.arguments.contains("--settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showSettings() }
         }
