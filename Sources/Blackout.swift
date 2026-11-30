@@ -39,6 +39,71 @@ final class KeepAwake {
     }
 }
 
+// MARK: - 黑屏期间降到最低刷新率（显示器内部电路少干活 → 少发热、风扇少转）
+/// 同分辨率下挑刷新率最低的模式（Studio Display XDR：120 → 48 Hz）。切换要 1–2 秒且会阻塞调用线程，放后台串行队列。
+/// 用 forAppOnly：进程退出（含崩溃）时系统自动恢复原模式。关闭：defaults write com.denis.panelrest lowRefresh -bool false
+final class RefreshSaver {
+    static let shared = RefreshSaver()
+    private let q = DispatchQueue(label: "com.denis.panelrest.refresh")
+    private let lock = NSLock()
+    private var _wantLow = false
+    private var wantLow: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _wantLow }
+        set { lock.lock(); _wantLow = newValue; lock.unlock() }
+    }
+    private var saved: [CGDirectDisplayID: CGDisplayMode] = [:]   // 只在 q 上读写
+
+    static var enabled: Bool { UserDefaults.standard.object(forKey: "lowRefresh") as? Bool ?? true }
+
+    static func lowestMode(for id: CGDirectDisplayID, current cur: CGDisplayMode) -> CGDisplayMode? {
+        let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let all = (CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode]) ?? []
+        let low = all.filter {
+            $0.width == cur.width && $0.height == cur.height && $0.pixelWidth == cur.pixelWidth && $0.pixelHeight == cur.pixelHeight
+                && $0.refreshRate > 1 && $0.isUsableForDesktopGUI()
+        }.min { $0.refreshRate < $1.refreshRate }
+        guard let low, low.refreshRate < cur.refreshRate - 1 else { return nil }
+        return low
+    }
+
+    private func apply(_ mode: CGDisplayMode, to id: CGDirectDisplayID) -> Bool {
+        var c: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&c) == .success else { return false }
+        CGConfigureDisplayWithDisplayMode(c, id, mode, nil)
+        return CGCompleteDisplayConfiguration(c, .forAppOnly) == .success
+    }
+
+    /// 画面已全黑后调用；done 在主线程回调（切换可能重置 gamma，回调里重新施加全黑）
+    func lower(_ ids: [CGDirectDisplayID], done: @escaping () -> Void) {
+        guard RefreshSaver.enabled else { return }
+        wantLow = true
+        q.async { [self] in
+            guard wantLow else { return }
+            for id in ids {
+                // 已经是最低档就什么都不做；中途被别的程序 / 系统改回去了会再降一次（黑屏期间每 10 秒检查）
+                guard let cur = CGDisplayCopyDisplayMode(id), let low = RefreshSaver.lowestMode(for: id, current: cur) else { continue }
+                let t = Date()
+                if apply(low, to: id), saved[id] == nil { saved[id] = cur }
+                if debugInput { print(String(format: "refresh ↓ %.2f → %.2f Hz, %.2fs", cur.refreshRate, low.refreshRate, Date().timeIntervalSince(t))) }
+            }
+            DispatchQueue.main.async(execute: done)
+        }
+    }
+
+    func restore() {
+        wantLow = false
+        q.async { [self] in
+            guard !wantLow else { return }     // 恢复排到时又要黑屏了：保持低刷新率
+            for (id, mode) in saved {
+                let t = Date()
+                _ = apply(mode, to: id)
+                if debugInput { print(String(format: "refresh ↑ %.2f Hz, %.2fs", mode.refreshRate, Date().timeIntervalSince(t))) }
+            }
+            saved.removeAll()
+        }
+    }
+}
+
 // MARK: - 黑屏引擎
 final class Blackout: ObservableObject {
     static let shared = Blackout()
@@ -49,6 +114,7 @@ final class Blackout: ObservableObject {
     private var fadeTimer: Timer?
     private var fading = false
     private var waking = false
+    private var previewing = false
     private var level: Float = 1            // 1 = 正常画面，0 = 全黑
     private var startedAt: Date?
     private(set) var armedAt = Date.distantFuture
@@ -91,6 +157,7 @@ final class Blackout: ObservableObject {
             self.applyBlack()
             self.reapplyTimer?.invalidate()
             self.reapplyTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.applyBlack() }
+            self.lowerRefresh()
         }
     }
 
@@ -113,11 +180,24 @@ final class Blackout: ObservableObject {
             self.applyBlack()
             // ColorSync / 夜览 / 显示器重新配置可能重置 gamma，持续重新施加
             self.reapplyTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.applyBlack() }
+            self.lowerRefresh()
         }
     }
 
+    /// 全黑之后把刷新率降到最低；预览过渡只黑 1 秒，不降
+    private func lowerRefresh() {
+        guard !previewing else { return }
+        RefreshSaver.shared.lower(targets) { [weak self] in
+            guard let self, self.active, !self.fading else { return }
+            for id in self.targets { CGSetDisplayTransferByFormula(id, 0, 0, 1, 0, 0, 1, 0, 0, 1) }
+        }
+    }
+
+    private var reapplyCount = 0
     private func applyBlack() {
         guard active, !fading else { return }
+        reapplyCount += 1
+        if reapplyCount % 10 == 0 { lowerRefresh() }
         for id in targets {
             Backlight.set(id, 0)                                          // 直装版：背光调到最低
             CGSetDisplayTransferByFormula(id, 0, 0, 1, 0, 0, 1, 0, 0, 1)  // 画面输出全黑 → mini-LED 分区熄灭
@@ -131,6 +211,7 @@ final class Blackout: ObservableObject {
         waking = true
         if debugInput { print("WAKE from:\n" + Thread.callStackSymbols.prefix(6).joined(separator: "\n")) }
         reapplyTimer?.invalidate(); reapplyTimer = nil
+        RefreshSaver.shared.restore()      // 后台恢复原刷新率，和渐亮同时进行
         animate(to: 1, duration: Settings.shared.fadeInDuration) { [weak self] in self?.finish() }
     }
 
@@ -142,6 +223,8 @@ final class Blackout: ObservableObject {
     }
 
     private func finish() {
+        RefreshSaver.shared.restore()
+        previewing = false
         CGDisplayRestoreColorSyncSettings()
         if Backlight.available { for id in targets { Backlight.set(id, savedBrightness) } }
         d.set(false, forKey: "wasActive")
@@ -194,6 +277,7 @@ final class Blackout: ObservableObject {
     /// 设置页「预览过渡」：渐暗 → 停 1 秒 → 渐亮
     func preview() {
         guard !active else { return }
+        previewing = true
         start()
         armedAt = .distantFuture
         DispatchQueue.main.asyncAfter(deadline: .now() + Settings.shared.fadeOutDuration + 1.0) { [weak self] in self?.wake() }
