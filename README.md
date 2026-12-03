@@ -10,11 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/myyccccc/PanelRest/releases/latest"><img src="https://img.shields.io/github/v/release/myyccccc/PanelRest?label=download&color=0a84ff" alt="Download"></a>
+  <a href="https://github.com/DenisVisualStudio/PanelRest/releases/latest"><img src="https://img.shields.io/github/v/release/DenisVisualStudio/PanelRest?label=download&color=0a84ff" alt="Download"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Swift-SwiftUI-orange" alt="SwiftUI">
   <img src="https://img.shields.io/badge/price-free-brightgreen" alt="Free">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/myyccccc/PanelRest" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/DenisVisualStudio/PanelRest" alt="MIT License"></a>
 </p>
 
 <p align="center">
@@ -55,7 +55,7 @@ PanelRest takes a different approach. The display stays connected and the Mac st
 
 ## Install
 
-**Download**: get `PanelRest.dmg` from the [latest release](https://github.com/myyccccc/PanelRest/releases/latest). It is signed with Developer ID and notarized by Apple. Open it and drag PanelRest into Applications.
+**Download**: get `PanelRest.dmg` from the [latest release](https://github.com/DenisVisualStudio/PanelRest/releases/latest). It is signed with Developer ID and notarized by Apple. Open it and drag PanelRest into Applications.
 
 **Mac App Store**: coming soon (in review).
 
@@ -100,7 +100,7 @@ The two editions are separated by the `APPSTORE` compilation condition. Private 
 
 ```bash
 brew install xcodegen
-git clone https://github.com/myyccccc/PanelRest.git
+git clone https://github.com/DenisVisualStudio/PanelRest.git
 cd PanelRest
 xcodegen generate
 xcodebuild -project PanelRest.xcodeproj -scheme PanelRestDirect -configuration Release \

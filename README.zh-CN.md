@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/myyccccc/PanelRest/releases/latest"><img src="https://img.shields.io/github/v/release/myyccccc/PanelRest?label=下载&color=0a84ff" alt="下载"></a>
+  <a href="https://github.com/DenisVisualStudio/PanelRest/releases/latest"><img src="https://img.shields.io/github/v/release/DenisVisualStudio/PanelRest?label=下载&color=0a84ff" alt="下载"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black" alt="macOS 14+">
   <img src="https://img.shields.io/badge/价格-免费-brightgreen" alt="免费">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/myyccccc/PanelRest" alt="MIT 许可"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/DenisVisualStudio/PanelRest" alt="MIT 许可"></a>
 </p>
 
 <p align="center">
@@ -54,7 +54,7 @@ PanelRest 的做法不一样：显示器保持连接，Mac 保持唤醒，只是
 
 ## 安装
 
-- **下载**：到 [最新版本](https://github.com/myyccccc/PanelRest/releases/latest) 下载 `PanelRest.dmg`。安装包用 Developer ID 签名，并已通过苹果公证。打开后把 PanelRest 拖进「应用程序」即可。
+- **下载**：到 [最新版本](https://github.com/DenisVisualStudio/PanelRest/releases/latest) 下载 `PanelRest.dmg`。安装包用 Developer ID 签名，并已通过苹果公证。打开后把 PanelRest 拖进「应用程序」即可。
 - **Mac App Store**：正在审核，即将上架。
 
 需要 macOS 14 Sonoma 或更新版本；控制中心按钮需要 macOS 26。
@@ -97,7 +97,7 @@ PanelRest 的做法不一样：显示器保持连接，Mac 保持唤醒，只是
 
 ```bash
 brew install xcodegen
-git clone https://github.com/myyccccc/PanelRest.git
+git clone https://github.com/DenisVisualStudio/PanelRest.git
 cd PanelRest
 xcodegen generate
 xcodebuild -project PanelRest.xcodeproj -scheme PanelRestDirect -configuration Release \
