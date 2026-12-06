@@ -57,8 +57,6 @@ PanelRest takes a different approach. The display stays connected and the Mac st
 
 **Download**: get `PanelRest.dmg` from the [latest release](https://github.com/DenisVisualStudio/PanelRest/releases/latest). It is signed with Developer ID and notarized by Apple. Open it and drag PanelRest into Applications.
 
-**Mac App Store**: coming soon (in review).
-
 Requires macOS 14 Sonoma or later. The Control Center button needs macOS 26.
 
 > **Tip:** To make "wakes only for you" also work with the keyboard, allow PanelRest in
