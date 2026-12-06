@@ -305,9 +305,9 @@ struct ShortcutSection: View {
     @ObservedObject var s = Settings.shared
     var body: some View {
         Card(title: "快捷键") {
-            Row(title: "快捷键 1") { ShortcutRecorder(shortcut: $s.shortcut1, conflict: HotKeys.shared.failed.contains(1)) }
+            Row(title: "黑屏") { ShortcutRecorder(shortcut: $s.shortcut1, conflict: HotKeys.shared.failed.contains(1)) }
             RowDivider()
-            Row(title: "快捷键 2") { ShortcutRecorder(shortcut: $s.shortcut2, conflict: HotKeys.shared.failed.contains(2)) }
+            Row(title: "使显示器进入睡眠") { ShortcutRecorder(shortcut: $s.shortcut2, conflict: HotKeys.shared.failed.contains(2)) }
         }
     }
 }

@@ -80,9 +80,18 @@ final class RealInput: ObservableObject {
             }
             // 兜底唤醒（2026-11-29 加，屏幕绝不能黑着叫不醒）：系统说刚有输入（0.05–0.3 秒前），
             // 而事件监听在那前后没看到任何程序模拟的事件 → 只能是人碰的，不管是哪种设备、走哪条驱动。
-            // AI 的模拟事件会被事件监听看到（lastSyntheticAt），不会走到这里。
+            // 2026-12-04 收紧（用户反馈仍被别的 AI 点亮）：
+            // · 自称硬件（进程号 0）却没有物理设备信号的事件，以前在这里被直接当成真人，等于绕过了物理设备二次确认；
+            //   现在它们和带进程号的模拟事件一样，会让兜底让路（lastUnconfirmedAt）。
+            // · 事件监听被系统停用或刚重建的那段时间里看不见 AI 的事件，这时不能兜底（tapGapAt）。
             let sys = Self.hidIdle(), now = Date()
-            if sys >= 0.05, sys < 0.3, now.timeIntervalSince(self.lastSyntheticAt) > sys + 0.4 {
+            guard sys >= 0.05, sys < 0.3 else { return }
+            let quiet = sys + 0.4
+            guard let t = self.tap, CGEvent.tapIsEnabled(tap: t), now.timeIntervalSince(self.tapGapAt) > quiet + 1 else {
+                if debugInput { print("fallback skipped: event tap not watching") }
+                return
+            }
+            if now.timeIntervalSince(self.lastSyntheticAt) > quiet, now.timeIntervalSince(self.lastUnconfirmedAt) > quiet {
                 if debugInput { print("fallback wake: system input \(sys)s ago, no synthetic event near it") }
                 b.realInputDetected()
             }
@@ -99,6 +108,7 @@ final class RealInput: ObservableObject {
         if ok != hasPermission { hasPermission = ok }
         // 事件监听可能被系统悄悄停用（睡眠唤醒、主线程卡顿后）：每 2 秒体检，停了就重开，重开不了就重建
         if let t = tap, !CGEvent.tapIsEnabled(tap: t) {
+            tapGapAt = Date()
             tapDisabledChecks += 1
             if debugInput { print("event tap found disabled (\(tapDisabledChecks))") }
             if tapDisabledChecks < 2 {
@@ -157,6 +167,7 @@ final class RealInput: ObservableObject {
         if PhysicalHID.shared.recentlyActive { markReal(type, loc); return }
         // 设备信号还没到：先记下，信号一到（0.5 秒内）立即确认，不再固定等待
         pending = (Date(), type, loc)
+        lastUnconfirmedAt = Date()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, let p = self.pending, Date().timeIntervalSince(p.at) >= 0.5 else { return }
             self.pending = nil
@@ -167,16 +178,25 @@ final class RealInput: ObservableObject {
 
     /// 最近一次程序（AI 等）模拟的事件
     private(set) var lastSyntheticAt = Date.distantPast
+    /// 最近一次自称硬件（进程号 0）、还没被物理设备信号确认的事件
+    private var lastUnconfirmedAt = Date.distantPast
+    /// 事件监听最近一次停用 / 重建的时间：这之后不久看不全事件，兜底唤醒要让路
+    private var tapGapAt = Date.distantPast
     private var driverPids: [pid_t: Bool] = [:]
-    /// 输入设备厂商的驱动 / 改键程序：按程序路径认，不绑定具体型号
+    /// 输入设备厂商的驱动 / 改键程序：按程序名和所在 .app 的名字认（不看上层文件夹），不绑定具体型号。
+    /// 2026-12-04 改：以前按整条路径模糊匹配，「logi」会误中 loginwindow、LoginItems、Technologies 等，
+    /// 装在这类路径下的任何程序发的模拟事件都会被当成真人。
     private static let driverHints = ["wacom", "tabletdriver", "pentablet", "huion", "xp-pen", "xppen", "ugee", "gaomon", "veikk",
-                                      "logi", "karabiner", "3dconnexion", "3dx", "steermouse", "bettermouse", "linearmouse", "razer", "kensington"]
+                                      "logioptions", "logimgr", "lghub", "logitech", "karabiner", "3dconnexion", "3dx",
+                                      "steermouse", "bettermouse", "linearmouse", "razer", "kensington"]
     private static func isDeviceDriver(_ pid: pid_t) -> Bool {
         let me = RealInput.shared
         if let known = me.driverPids[pid] { return known }
         var buf = [CChar](repeating: 0, count: 4096)
         let path = proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf).lowercased() : ""
-        let yes = driverHints.contains { path.contains($0) }
+        let parts = path.split(separator: "/")
+        let names = parts.filter { $0.hasSuffix(".app") || $0.hasSuffix(".dext") } + parts.suffix(1)
+        let yes = names.contains { n in driverHints.contains { n.contains($0) } }
         if me.driverPids.count > 500 { me.driverPids.removeAll() }
         me.driverPids[pid] = yes
         if debugInput { print("event source pid=\(pid) \(path) → \(yes ? "device driver (real)" : "program (ignored)")") }
@@ -211,6 +231,7 @@ final class RealInput: ObservableObject {
                                 eventsOfInterest: mask, callback: { _, type, event, _ in
             let me = RealInput.shared
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                me.tapGapAt = Date()
                 if let t = me.tap { CGEvent.tapEnable(tap: t, enable: true) }
             } else {
                 me.process(type, event)
@@ -218,6 +239,7 @@ final class RealInput: ObservableObject {
             return Unmanaged.passUnretained(event)
         }, userInfo: nil)
         if let tap {
+            tapGapAt = Date()
             tapSource = CFMachPortCreateRunLoopSource(nil, tap, 0)
             CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes)
         }
@@ -308,6 +330,10 @@ final class PhysicalHID {
     }
     /// 移动 / 触控类信号的时间（连续两次才直接唤醒，过滤单次抖动）
     private var lastMotionAt = Date.distantPast
+    /// 鼠标相对位移的累计窗口（过滤传感器抖动）
+    private var motionWindowAt = Date.distantPast
+    private var motionSum = 0
+    private static let minMotion = 6
 
     private func handle(_ value: IOHIDValue) {
         let el = IOHIDValueGetElement(value)
@@ -328,6 +354,18 @@ final class PhysicalHID {
         }
         if touch { guard IOHIDValueGetLength(value) > 0 else { return } }
         else { guard IOHIDValueGetIntegerValue(value) != 0 else { return } }
+        // 鼠标传感器抖动（2026-12-04 实测：用户没碰，Razer DeathAdder V3 每隔几秒自己报一次 ±1 的位移，
+        // 黑屏时次次被它点亮）：相对位移在 0.25 秒内累计够 minMotion 才算有人在动。手轻轻一推就有几十个计数。
+        let usage = Int(IOHIDElementGetUsage(el))
+        if page == kHIDPage_GenericDesktop, IOHIDElementIsRelative(el), usage == kHIDUsage_GD_X || usage == kHIDUsage_GD_Y {
+            if now.timeIntervalSince(motionWindowAt) > 0.25 { motionWindowAt = now; motionSum = 0 }
+            motionSum += abs(Int(IOHIDValueGetIntegerValue(value)))
+            guard motionSum >= Self.minMotion else {
+                everSeen = true   // 抖动也说明设备看得见：否则重启后、亲手碰之前，抖动出的光标移动会被当成真人
+                if debugInput { print("HID jitter ignored from \(Self.prop(device, kIOHIDProductKey) ?? "?") sum=\(motionSum)") }
+                return
+            }
+        }
         lastActiveAt = now
         // 物理设备的信号本身就是「有人在用」：直接推迟自动黑屏，不依赖事件监听那条路
         RealInput.shared.noteActivity(key: page == kHIDPage_KeyboardOrKeypad)
@@ -479,8 +517,13 @@ final class HotKeys {
         unregister()
         if !installed {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-                DispatchQueue.main.async { Blackout.shared.toggle() }
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                var hk = EventHotKeyID()
+                GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                  nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+                // 快捷键 2（默认 ⌘Esc）= 系统真正的「使显示器进入睡眠」（2026-12-02 用户要求）；黑屏中按它仍是唤醒
+                let sleep = hk.id == 2 && !Blackout.shared.active
+                DispatchQueue.main.async { sleep ? DisplaySleep.now() : Blackout.shared.toggle() }
                 return noErr
             }, 1, &spec, nil, nil)
             installed = true
@@ -502,6 +545,35 @@ final class HotKeys {
     func unregister() { refs.forEach { UnregisterEventHotKey($0) }; refs = [] }
     /// 至少有一个快捷键注册成功（可以用它唤醒）
     var hasWorkingShortcut: Bool { !refs.isEmpty }
+}
+
+// MARK: - 真正让显示器睡眠（和系统触发角「使显示器进入睡眠」相同）
+// 显示器真正关闭，风扇 / 主控都休息；代价是期间截图全黑，程序模拟的操作也叫不醒它。
+// 唤醒要不要密码由系统设置「锁定屏幕」决定，本 App 不改它。
+enum DisplaySleep {
+    static func now() {
+        // 等按键松开再睡，否则松键本身会把显示器叫醒
+        func waitRelease(_ tries: Int) {
+            let held = CGEventSource.flagsState(.hidSystemState).intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+            if !held.isEmpty, tries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { waitRelease(tries - 1) }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { request() }
+            }
+        }
+        waitRelease(60)
+    }
+    private static func request() {
+        // Apple 芯片上 IODisplayWrangler 的 IORequestIdle 返回成功但不起作用（2026-12-02 实测），只能用 pmset。
+        // App Store 版在沙盒里不能运行 pmset，退回黑屏。
+        #if !APPSTORE
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["displaysleepnow"]
+        if (try? p.run()) != nil { return }
+        #endif
+        Blackout.shared.toggle()
+    }
 }
 
 // MARK: - 空闲自动黑屏（只按亲手操作计时，AI 在后台操作不会推迟它）

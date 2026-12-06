@@ -54,6 +54,8 @@ final class RefreshSaver {
     private var saved: [CGDirectDisplayID: CGDisplayMode] = [:]   // 只在 q 上读写
 
     static var enabled: Bool { UserDefaults.standard.object(forKey: "lowRefresh") as? Bool ?? true }
+    /// 全黑多少秒后才降刷新率（默认 1 分钟，2026-11-30 用户定）。defaults write com.denis.panelrest lowRefreshDelay -float 0 → 立刻降
+    static var delay: Double { UserDefaults.standard.object(forKey: "lowRefreshDelay") as? Double ?? 60 }
 
     static func lowestMode(for id: CGDirectDisplayID, current cur: CGDisplayMode) -> CGDisplayMode? {
         let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
@@ -102,6 +104,169 @@ final class RefreshSaver {
             saved.removeAll()
         }
     }
+}
+
+// MARK: - 全黑一段时间后把显示器断开（仅直装版，2026-12-06 用户要求「相当于显示器直接断掉、待机」）
+/// 先建一块同尺寸的虚拟显示器接替画面，再把真实显示器从系统里断开 → 显示器收不到信号进入待机（背光、主控、风扇都休息），
+/// 后台 AI 在虚拟显示器上照常截图、点击（实测截图 5120×2880 完整桌面，窗口位置前后不变）。
+/// 注意（2026-12-06 实测）：forAppOnly 管不住「断开」——PanelRest 被强杀后显示器不会自己回来，系统只剩一块 1920×1080 的占位屏，
+/// 屏幕一直黑着。所以三道保险：正常退出时同步接回；断开期间另起看守进程（同一个程序带 --detach-guard），主程序一消失它就永久启用显示器；
+/// 下次启动时发现 detachedDisplays 还在，也先接回。
+/// 关闭：defaults write com.denis.panelrest detachPanel -bool false（退回降刷新率）
+final class PanelDetach {
+    static let shared = PanelDetach()
+    #if APPSTORE
+    static var enabled: Bool { false }
+    static var delay: Double { .infinity }
+    var isDetached: Bool { false }
+    func detach(_ ids: [CGDirectDisplayID], done: @escaping (Bool) -> Void) { done(false) }
+    func reattach(done: @escaping () -> Void) { done() }
+    func reattachNow() {}
+    static func recoverIfNeeded() {}
+    #else
+    static var enabled: Bool { UserDefaults.standard.object(forKey: "detachPanel") as? Bool ?? true }
+    /// 全黑多少秒后断开（默认 60 秒）：这之前唤醒是瞬间的，之后唤醒要等显示器重新接上
+    static var delay: Double { UserDefaults.standard.object(forKey: "detachDelay") as? Double ?? 60 }
+
+    /// 断开 / 接回会阻塞线程（显示器重新配置），放后台串行队列
+    private let q = DispatchQueue(label: "com.denis.panelrest.detach")
+    private let lock = NSLock()
+    private var _detached: [CGDirectDisplayID] = []
+    private var virtuals: [PRVirtualScreen] = []          // 只在 q 上读写
+    private var _wantDetached = false
+    private var wantDetached: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _wantDetached }
+        set { lock.lock(); _wantDetached = newValue; lock.unlock() }
+    }
+    var isDetached: Bool { lock.lock(); defer { lock.unlock() }; return !_detached.isEmpty }
+    private var guardProcess: Process?                 // 只在 q 上读写
+    private static let detachedKey = "detachedDisplays"
+
+    /// 永久启用这些显示器（看守进程 / 启动补救用；「启用」本来就是系统默认状态，写成永久无副作用）
+    static func enablePermanently(_ ids: [CGDirectDisplayID]) {
+        var c: CGDisplayConfigRef?
+        CGBeginDisplayConfiguration(&c)
+        for id in ids { _ = PRConfigureDisplayEnabled(c!, id, true) }
+        CGCompleteDisplayConfiguration(c, .permanently)
+    }
+
+    /// 启动时：上次在显示器断开状态下退出（崩溃、被强杀、断电以外的情况）→ 先接回
+    static func recoverIfNeeded() {
+        let d = UserDefaults.standard
+        guard let ids = d.array(forKey: detachedKey) as? [Int], !ids.isEmpty else { return }
+        enablePermanently(ids.map { CGDirectDisplayID($0) })
+        d.removeObject(forKey: detachedKey)
+    }
+
+    /// 看守进程主循环：参数为「主程序进程号 显示器号…」。主程序不在了就接回显示器并退出
+    static func runGuard(_ args: [String]) -> Never {
+        let parent = pid_t(args.first ?? "") ?? 0
+        let ids = args.dropFirst().compactMap { CGDirectDisplayID($0) }
+        while parent > 0, kill(parent, 0) == 0, getppid() == parent { usleep(150_000) }
+        if debugInput { print("guard: parent \(parent) gone (ppid now \(getppid()))") }
+        // 主程序刚消失时系统还在清理它的虚拟显示器，这时启用会被覆盖（实测）：启用后确认上线，没上线就重试，最多 15 秒
+        let deadline = Date().addingTimeInterval(15)
+        repeat {
+            enablePermanently(ids)
+            usleep(600_000)
+            if debugInput { print("guard: enable \(ids) → online=\(online()) active=\(ids.map { CGDisplayIsActive($0) })") }
+            if ids.allSatisfy({ online().contains($0) && CGDisplayIsActive($0) != 0 }) { break }
+        } while Date() < deadline
+        UserDefaults.standard.removeObject(forKey: detachedKey)
+        exit(0)
+    }
+
+    private func startGuard(_ ids: [CGDirectDisplayID]) {
+        UserDefaults.standard.set(ids.map { Int($0) }, forKey: Self.detachedKey)
+        guard let exe = Bundle.main.executableURL else { return }
+        let p = Process()
+        p.executableURL = exe
+        p.arguments = ["--detach-guard", String(getpid())] + ids.map { String($0) }
+        try? p.run()
+        guardProcess = p
+    }
+    private func stopGuard() {
+        guardProcess?.terminate(); guardProcess = nil
+        UserDefaults.standard.removeObject(forKey: Self.detachedKey)
+    }
+
+    private static func online() -> [CGDirectDisplayID] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16); var n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        return Array(ids.prefix(Int(n)))
+    }
+
+    /// done(true) 在主线程回调：已断开
+    func detach(_ ids: [CGDirectDisplayID], done: @escaping (Bool) -> Void) {
+        wantDetached = true
+        q.async { [self] in
+            guard wantDetached, !isDetached else { DispatchQueue.main.async { done(self.isDetached) }; return }
+            let t = Date()
+            var plan: [(id: CGDirectDisplayID, origin: CGPoint, v: PRVirtualScreen)] = []
+            for id in ids where CGDisplayIsActive(id) != 0 {
+                guard let mode = CGDisplayCopyDisplayMode(id),
+                      let v = PRVirtualScreen(pointsWide: UInt32(mode.width), high: UInt32(mode.height),
+                                              pixelsWide: UInt32(mode.pixelWidth), high: UInt32(mode.pixelHeight),
+                                              physicalSize: CGDisplayScreenSize(id), queue: q) else { continue }
+                plan.append((id, CGDisplayBounds(id).origin, v))
+            }
+            // 等虚拟显示器真的上线（实测 1 秒内），没上线就放弃，绝不在没有替身时断开
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline, !plan.allSatisfy({ Self.online().contains($0.v.displayID) }) { usleep(20_000) }
+            guard !plan.isEmpty, wantDetached, plan.allSatisfy({ Self.online().contains($0.v.displayID) }) else {
+                if debugInput { print("detach aborted (virtual not online or woke meanwhile)") }
+                DispatchQueue.main.async { done(false) }; return
+            }
+            var c: CGDisplayConfigRef?
+            CGBeginDisplayConfiguration(&c)
+            startGuard(plan.map(\.id))                 // 先起看守，再断开
+            for p in plan {
+                CGConfigureDisplayOrigin(c, p.v.displayID, Int32(p.origin.x), Int32(p.origin.y))
+                _ = PRConfigureDisplayEnabled(c!, p.id, false)
+            }
+            let ok = CGCompleteDisplayConfiguration(c, .forAppOnly) == .success
+            if !ok { stopGuard() }
+            if ok {
+                virtuals = plan.map(\.v)
+                lock.lock(); _detached = plan.map(\.id); lock.unlock()
+            }
+            if debugInput { print(String(format: "panel detach ok=%d %.2fs", ok ? 1 : 0, Date().timeIntervalSince(t))) }
+            if !wantDetached { reattachOnQueue() }      // 断开途中用户回来了：马上接回
+            DispatchQueue.main.async { done(ok && self.wantDetached) }
+        }
+    }
+
+    /// done 在主线程回调：显示器已接回（系统报告 active）
+    func reattach(done: @escaping () -> Void) {
+        wantDetached = false
+        q.async { [self] in
+            reattachOnQueue()
+            DispatchQueue.main.async(execute: done)
+        }
+    }
+
+    /// 退出 App 时同步接回
+    func reattachNow() {
+        wantDetached = false
+        q.sync { reattachOnQueue() }
+    }
+
+    private func reattachOnQueue() {
+        lock.lock(); let ids = _detached; lock.unlock()
+        guard !ids.isEmpty else { virtuals.removeAll(); return }
+        let t = Date()
+        var c: CGDisplayConfigRef?
+        CGBeginDisplayConfiguration(&c)
+        for id in ids { _ = PRConfigureDisplayEnabled(c!, id, true) }
+        CGCompleteDisplayConfiguration(c, .forAppOnly)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, !ids.allSatisfy({ CGDisplayIsActive($0) != 0 }) { usleep(10_000) }
+        virtuals.removeAll()                            // 真实显示器回来了再撤掉替身，窗口留在原位
+        lock.lock(); _detached = []; lock.unlock()
+        stopGuard()
+        if debugInput { print(String(format: "panel reattach %.2fs", Date().timeIntervalSince(t))) }
+    }
+    #endif
 }
 
 // MARK: - 黑屏引擎
@@ -157,7 +322,7 @@ final class Blackout: ObservableObject {
             self.applyBlack()
             self.reapplyTimer?.invalidate()
             self.reapplyTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.applyBlack() }
-            self.lowerRefresh()
+            self.darkSince = Date()
         }
     }
 
@@ -180,7 +345,7 @@ final class Blackout: ObservableObject {
             self.applyBlack()
             // ColorSync / 夜览 / 显示器重新配置可能重置 gamma，持续重新施加
             self.reapplyTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.applyBlack() }
-            self.lowerRefresh()
+            self.darkSince = Date()
         }
     }
 
@@ -193,11 +358,28 @@ final class Blackout: ObservableObject {
         }
     }
 
+    private var detaching = false
+    private func detachPanel() {
+        detaching = true
+        PanelDetach.shared.detach(targets) { [weak self] ok in
+            guard let self else { return }
+            self.detaching = false
+            // 没断开成功（虚拟显示器没起来等）：继续用全黑，并且不再反复尝试
+            if !ok, self.active, !self.waking { self.darkSince = .distantFuture }
+        }
+    }
+
     private var reapplyCount = 0
+    private var darkSince: Date?
     private func applyBlack() {
         guard active, !fading else { return }
+        // 切回 120 Hz 要约 2 秒（显示器重新握手，软件压不下去），所以黑屏满一段时间才降：
+        // 短暂离开回来唤醒不受影响，长时间黑屏才换省电。之后每 10 秒复查一次。
         reapplyCount += 1
-        if reapplyCount % 10 == 0 { lowerRefresh() }
+        if PanelDetach.enabled {
+            if PanelDetach.shared.isDetached { return }           // 显示器已待机，不用再施加 gamma
+            if !detaching, !previewing, let t = darkSince, Date().timeIntervalSince(t) >= PanelDetach.delay { detachPanel() }
+        } else if reapplyCount % 10 == 0, let t = darkSince, Date().timeIntervalSince(t) >= RefreshSaver.delay { lowerRefresh() }
         for id in targets {
             Backlight.set(id, 0)                                          // 直装版：背光调到最低
             CGSetDisplayTransferByFormula(id, 0, 0, 1, 0, 0, 1, 0, 0, 1)  // 画面输出全黑 → mini-LED 分区熄灭
@@ -211,12 +393,23 @@ final class Blackout: ObservableObject {
         waking = true
         if debugInput { print("WAKE from:\n" + Thread.callStackSymbols.prefix(6).joined(separator: "\n")) }
         reapplyTimer?.invalidate(); reapplyTimer = nil
+        darkSince = nil
         RefreshSaver.shared.restore()      // 后台恢复原刷新率，和渐亮同时进行
+        if PanelDetach.shared.isDetached || detaching {
+            // 显示器在待机：先接回，再从全黑渐亮（接回后 gamma 可能被重置，先压回全黑免得闪一下）
+            PanelDetach.shared.reattach { [weak self] in
+                guard let self, self.active, self.waking else { return }
+                for id in self.targets { CGSetDisplayTransferByFormula(id, 0, 0, 1, 0, 0, 1, 0, 0, 1) }
+                self.animate(to: 1, duration: Settings.shared.fadeInDuration) { [weak self] in self?.finish() }
+            }
+            return
+        }
         animate(to: 1, duration: Settings.shared.fadeInDuration) { [weak self] in self?.finish() }
     }
 
     /// 立即恢复（退出 App 时）
     func wakeNow() {
+        PanelDetach.shared.reattachNow()
         guard active else { return }
         reapplyTimer?.invalidate(); fadeTimer?.invalidate(); fading = false
         finish()
@@ -224,6 +417,8 @@ final class Blackout: ObservableObject {
 
     private func finish() {
         RefreshSaver.shared.restore()
+        if PanelDetach.shared.isDetached { PanelDetach.shared.reattach {} }   // 兜底：任何结束路径都接回
+        darkSince = nil
         previewing = false
         CGDisplayRestoreColorSyncSettings()
         if Backlight.available { for id in targets { Backlight.set(id, savedBrightness) } }

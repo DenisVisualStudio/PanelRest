@@ -49,6 +49,7 @@ T = {
 "快捷键": ["Keyboard Shortcuts", "快速鍵", "キーボードショートカット", "키보드 단축키", "Tastaturkurzbefehle", "Raccourcis clavier", "Funciones rápidas de teclado"],
 "快捷键 1": ["Shortcut 1", "快速鍵 1", "ショートカット 1", "단축키 1", "Kurzbefehl 1", "Raccourci 1", "Función rápida 1"],
 "快捷键 2": ["Shortcut 2", "快速鍵 2", "ショートカット 2", "단축키 2", "Kurzbefehl 2", "Raccourci 2", "Función rápida 2"],
+"使显示器进入睡眠": ["Put Display to Sleep", "讓顯示器進入睡眠", "ディスプレイをスリープ", "디스플레이 잠자기", "Monitor in Ruhezustand", "Suspendre le moniteur", "Poner pantalla en reposo"],
 "按下新的组合键…": ["Press new shortcut…", "按下新的組合鍵⋯", "新しいキーを押してください…", "새 단축키를 누르세요…", "Neuen Kurzbefehl drücken …", "Appuyez sur un raccourci…", "Pulsa la nueva combinación…"],
 "点击设置": ["Click to Set", "按一下以設定", "クリックして設定", "클릭하여 설정", "Zum Festlegen klicken", "Cliquer pour définir", "Haz clic para definir"],
 "单按 Esc 取消，Delete 清除": ["Esc to cancel, Delete to clear", "按 Esc 取消，Delete 清除", "Esc でキャンセル、Delete で消去", "Esc로 취소, Delete로 지우기", "Esc zum Abbrechen, Löschen zum Entfernen", "Échap pour annuler, Suppr. pour effacer", "Esc para cancelar, Suprimir para borrar"],
