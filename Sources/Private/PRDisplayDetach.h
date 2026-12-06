@@ -1,4 +1,4 @@
-// 直装版专用（私有 API，App Store 版不编译 Private/ 目录）：
+// 私有 API：
 // 虚拟显示器 + 把真实显示器从系统里断开，让它进入待机，后台 AI 在虚拟显示器上继续截图、点击。
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>

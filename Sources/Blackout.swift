@@ -1,13 +1,8 @@
 import AppKit
 import IOKit.pwr_mgt
 
-// MARK: - 背光亮度（仅直装版：私有 DisplayServices，App Store 不允许）
+// MARK: - 背光亮度（私有 DisplayServices）
 enum Backlight {
-    #if APPSTORE
-    static var available: Bool { false }
-    static func get(_ id: CGDirectDisplayID) -> Float? { nil }
-    static func set(_ id: CGDirectDisplayID, _ v: Float) {}
-    #else
     private typealias GetFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias SetFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
     private static let handle = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_NOW)
@@ -20,7 +15,6 @@ enum Backlight {
         return v
     }
     static func set(_ id: CGDirectDisplayID, _ v: Float) { _ = setFn?(id, v) }
-    #endif
 }
 
 // MARK: - 黑屏期间保持唤醒（不让系统睡眠或显示器休眠，否则后台 AI 会停）
@@ -106,7 +100,7 @@ final class RefreshSaver {
     }
 }
 
-// MARK: - 全黑一段时间后把显示器断开（仅直装版，2026-12-06 用户要求「相当于显示器直接断掉、待机」）
+// MARK: - 全黑一段时间后把显示器断开（2026-12-06 用户要求「相当于显示器直接断掉、待机」）
 /// 先建一块同尺寸的虚拟显示器接替画面，再把真实显示器从系统里断开 → 显示器收不到信号进入待机（背光、主控、风扇都休息），
 /// 后台 AI 在虚拟显示器上照常截图、点击（实测截图 5120×2880 完整桌面，窗口位置前后不变）。
 /// 注意（2026-12-06 实测）：forAppOnly 管不住「断开」——PanelRest 被强杀后显示器不会自己回来，系统只剩一块 1920×1080 的占位屏，
@@ -115,15 +109,6 @@ final class RefreshSaver {
 /// 关闭：defaults write com.denis.panelrest detachPanel -bool false（退回降刷新率）
 final class PanelDetach {
     static let shared = PanelDetach()
-    #if APPSTORE
-    static var enabled: Bool { false }
-    static var delay: Double { .infinity }
-    var isDetached: Bool { false }
-    func detach(_ ids: [CGDirectDisplayID], done: @escaping (Bool) -> Void) { done(false) }
-    func reattach(done: @escaping () -> Void) { done() }
-    func reattachNow() {}
-    static func recoverIfNeeded() {}
-    #else
     static var enabled: Bool { UserDefaults.standard.object(forKey: "detachPanel") as? Bool ?? true }
     /// 全黑多少秒后断开（默认 60 秒）：这之前唤醒是瞬间的，之后唤醒要等显示器重新接上
     static var delay: Double { UserDefaults.standard.object(forKey: "detachDelay") as? Double ?? 60 }
@@ -266,7 +251,6 @@ final class PanelDetach {
         stopGuard()
         if debugInput { print(String(format: "panel reattach %.2fs", Date().timeIntervalSince(t))) }
     }
-    #endif
 }
 
 // MARK: - 黑屏引擎
@@ -381,7 +365,7 @@ final class Blackout: ObservableObject {
             if !detaching, !previewing, let t = darkSince, Date().timeIntervalSince(t) >= PanelDetach.delay { detachPanel() }
         } else if reapplyCount % 10 == 0, let t = darkSince, Date().timeIntervalSince(t) >= RefreshSaver.delay { lowerRefresh() }
         for id in targets {
-            Backlight.set(id, 0)                                          // 直装版：背光调到最低
+            Backlight.set(id, 0)                                          // 背光调到最低
             CGSetDisplayTransferByFormula(id, 0, 0, 1, 0, 0, 1, 0, 0, 1)  // 画面输出全黑 → mini-LED 分区熄灭
         }
     }

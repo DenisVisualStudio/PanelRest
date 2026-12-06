@@ -63,8 +63,6 @@ T = {
 "右上角": ["Top Right", "右上角", "右上", "오른쪽 위", "Oben rechts", "En haut à droite", "Arriba a la derecha"],
 "左下角": ["Bottom Left", "左下角", "左下", "왼쪽 아래", "Unten links", "En bas à gauche", "Abajo a la izquierda"],
 "右下角": ["Bottom Right", "右下角", "右下", "오른쪽 아래", "Unten rechts", "En bas à droite", "Abajo a la derecha"],
-"请把系统触发角的%@设为「–」": ["Set the system Hot Corner at %@ to “–”", "請將系統熱點的%@設為「–」", "システムのホットコーナー（%@）を「–」に設定してください", "시스템 핫 코너의 %@을(를) ‘–’로 설정하세요", "Systemecke %@ auf „–“ setzen", "Réglez le coin actif %@ du système sur « – »", "Configura la esquina activa del sistema (%@) en «–»"],
-"系统触发角…": ["System Hot Corners…", "系統熱點⋯", "システムのホットコーナー…", "시스템 핫 코너…", "Aktive Ecken (System) …", "Coins actifs du système…", "Esquinas activas del sistema…"],
 "系统触发角：%@": ["System Hot Corner: %@", "系統熱點：%@", "システムのホットコーナー：%@", "시스템 핫 코너: %@", "Aktive Ecke (System): %@", "Coin actif du système : %@", "Esquina activa del sistema: %@"],
 "替换": ["Replace", "取代", "置き換える", "대체", "Ersetzen", "Remplacer", "Reemplazar"],
 "空闲时自动黑屏": ["Black Out When Idle", "閒置時自動黑屏", "操作がないときに自動で消灯", "유휴 시 자동으로 화면 끄기", "Bei Inaktivität abdunkeln", "Éteindre en cas d’inactivité", "Apagar si está inactivo"],
@@ -101,7 +99,6 @@ T = {
 "开启": ["Turn On", "開啟", "オンにする", "켜기", "Aktivieren", "Activer", "Activar"],
 "黑屏时保持电脑唤醒": ["Keep Mac Awake While Black", "黑屏時保持電腦喚醒", "消灯中も Mac をスリープさせない", "화면이 꺼진 동안 Mac 깨어 있기", "Mac wach halten, solange schwarz", "Garder le Mac éveillé pendant l’extinction", "Mantener el Mac activo mientras está en negro"],
 # ---- 关于 ----
-"直装版": ["Direct", "直裝版", "直接配布版", "직접 배포판", "Direktversion", "Version directe", "Versión directa"],
 "累计黑屏": ["Total Black Time", "累計黑屏", "累計消灯時間", "누적 화면 끔 시간", "Gesamtzeit schwarz", "Durée totale d’extinction", "Tiempo total en negro"],
 "使用引导": ["Welcome Guide", "使用導覽", "ガイド", "사용 안내", "Einführung", "Guide de démarrage", "Guía de inicio"],
 # ---- 2026-11-14 新增 ----

@@ -5,10 +5,8 @@ import ServiceManagement
 @main
 enum Main {
     static func main() {
-        #if !APPSTORE
         // 看守进程：显示器断开期间盯着主程序，主程序意外退出就把显示器接回（见 PanelDetach）
         if let i = CommandLine.arguments.firstIndex(of: "--detach-guard") { PanelDetach.runGuard(Array(CommandLine.arguments.dropFirst(i + 1))) }
-        #endif
         let app = NSApplication.shared
         let delegate = AppDelegate()
         AppDelegate.shared = delegate

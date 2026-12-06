@@ -341,14 +341,6 @@ struct SystemCornerHint: View {
     let corner: HotCornerPosition
     @State private var replaced = false
     var body: some View {
-        #if APPSTORE
-        RowDivider()
-        HStack {
-            TipRow(text: "请把系统触发角的\(corner.title)设为「–」").padding(.trailing, -PanelMetrics.rowPadding)
-            Button("系统触发角…") { SystemHotCorner.openSettings() }.buttonStyle(PanelButtonStyle())
-                .padding(.trailing, PanelMetrics.rowPadding)
-        }
-        #else
         if let a = SystemHotCorner.action(at: corner), a > 1, !replaced {
             RowDivider()
             HStack {
@@ -357,7 +349,6 @@ struct SystemCornerHint: View {
                     .padding(.trailing, PanelMetrics.rowPadding)
             }
         }
-        #endif
     }
 }
 
@@ -442,7 +433,6 @@ struct AboutCard: View {
                     Text("PanelRest").font(.system(size: 15, weight: .semibold))
                     HStack(spacing: 4) {
                         Text(verbatim: version)
-                        if !Edition.isAppStore { Text(verbatim: "·"); Text("直装版") }
                     }
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 }

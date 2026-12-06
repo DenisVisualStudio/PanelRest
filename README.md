@@ -80,19 +80,12 @@ PanelRest is a small SwiftUI + AppKit menu bar app. The interesting parts:
   - virtual devices (`Transport = Virtual`) are excluded;
   - Apple trackpad touches arrive on vendor page `0xFF00` and are accepted, so a light swipe is enough to wake.
 - **Hot corner that agents can't trigger**: the cursor must sit exactly where the last *real* mouse-move left it, and corners are ignored for 1 s after any programmatic cursor warp.
+- **Real standby after a minute**: once the screen has been fully black for 60 s, PanelRest creates a same-size virtual display with the private `CGVirtualDisplay` API and disconnects the physical one (`CGSConfigureDisplayEnabled`). The panel stops receiving video, exactly like display sleep, while agents keep working on the virtual display. Touching a real input device reconnects it. A small guard process reconnects the display if PanelRest ever quits while it is disconnected. Turn it off with `defaults write com.denis.panelrest detachPanel -bool false`.
+- **Backlight to the minimum**: the private `DisplayServices` framework turns the backlight down while the screen is black.
 - **Staying awake**: a `PreventUserIdleDisplaySleep` power assertion is held while the screen is black.
 - **Control Center**: a WidgetKit `ControlWidgetButton` extension. It sends a Darwin notification to the running app, or opens `panelrest://blackout` if the app isn't running.
 
-### Two editions, one codebase
-
-| | Mac App Store (`PanelRest`) | Direct download (`PanelRestDirect`) |
-|---|---|---|
-| Sandbox | Yes | No |
-| Black screen | Gamma to zero (public API) | Gamma to zero + backlight to 0 via private `DisplayServices` |
-| System hot-corner conflict | Points you to System Settings | Can fix it in one click |
-| Launch at login | Off by default (App Review 2.4.5) | On by default |
-
-The two editions are separated by the `APPSTORE` compilation condition. Private API calls live only in `#if !APPSTORE` blocks.
+PanelRest relies on private APIs and Input Monitoring, so it is distributed only as a notarized direct download, not on the Mac App Store.
 
 ## Build from source
 
@@ -101,7 +94,7 @@ brew install xcodegen
 git clone https://github.com/DenisVisualStudio/PanelRest.git
 cd PanelRest
 xcodegen generate
-xcodebuild -project PanelRest.xcodeproj -scheme PanelRestDirect -configuration Release \
+xcodebuild -project PanelRest.xcodeproj -scheme PanelRest -configuration Release \
   -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
   PROVISIONING_PROFILE_SPECIFIER= build
 open build/Build/Products/Release/PanelRest.app

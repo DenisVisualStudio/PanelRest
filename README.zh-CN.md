@@ -78,19 +78,12 @@ PanelRest 的做法不一样：显示器保持连接，Mac 保持唤醒，只是
   - 只监听不拦截的 `CGEventTap` 读取 `eventSourceUnixProcessID`。硬件事件的进程号是 0，模拟事件带着发出它的进程号。
   - 再由 `IOHIDManager` 确认 0.5 秒内真的有物理设备发出信号。虚拟设备（`Transport = Virtual`）不算；苹果触控板的触摸走厂商页 `0xFF00`，也算在内，所以轻扫一下就能唤醒。
 - **AI 触发不了的触发角**：光标必须停在最后一次*真实*移动留下的位置；程序移动过光标后的 1 秒内，触发角不响应。
+- **满 1 分钟后真正待机**：全黑满 60 秒后，用私有 `CGVirtualDisplay` 建一块同尺寸的虚拟显示器，再把真实显示器断开（`CGSConfigureDisplayEnabled`）。显示器收不到画面信号，和显示器睡眠一样；AI 在虚拟显示器上照常工作。碰一下真实的输入设备就接回。断开期间万一 PanelRest 意外退出，看守进程会把显示器接回。关闭方法：`defaults write com.denis.panelrest detachPanel -bool false`。
+- **背光调到最低**：黑屏期间用私有框架 `DisplayServices` 把背光调到最低。
 - **不睡眠**：黑屏期间持有 `PreventUserIdleDisplaySleep` 电源断言。
 - **控制中心**：用 WidgetKit 的 `ControlWidgetButton` 扩展实现。App 在运行时发 Darwin 通知，不在运行时打开 `panelrest://blackout`。
 
-### 两个版本，同一套代码
-
-| | Mac App Store 版（`PanelRest`） | 直装版（`PanelRestDirect`） |
-|---|---|---|
-| 沙盒 | 是 | 否 |
-| 黑屏方式 | gamma 全黑（公开 API） | gamma 全黑 + 用私有 `DisplayServices` 把背光调到 0 |
-| 和系统触发角冲突 | 引导你去系统设置修改 | 一键改好 |
-| 开机自启 | 默认关（审核规则 2.4.5） | 默认开 |
-
-两个版本用编译条件 `APPSTORE` 区分，私有 API 只写在 `#if !APPSTORE` 里。
+PanelRest 用到了私有 API 和「输入监控」权限，所以只以公证过的安装包直接分发，不上架 Mac App Store。
 
 ## 从源码编译
 
@@ -99,7 +92,7 @@ brew install xcodegen
 git clone https://github.com/DenisVisualStudio/PanelRest.git
 cd PanelRest
 xcodegen generate
-xcodebuild -project PanelRest.xcodeproj -scheme PanelRestDirect -configuration Release \
+xcodebuild -project PanelRest.xcodeproj -scheme PanelRest -configuration Release \
   -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
   PROVISIONING_PROFILE_SPECIFIER= build
 open build/Build/Products/Release/PanelRest.app

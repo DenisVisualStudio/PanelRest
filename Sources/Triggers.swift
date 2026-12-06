@@ -466,12 +466,11 @@ final class HotCorner {
     }
 }
 
-// MARK: - 系统触发角（直装版可直接替换；App Store 版沙盒内只能引导用户去系统设置）
+// MARK: - 系统触发角（检测冲突，可一键替换）
 enum SystemHotCorner {
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.Desktop-Settings.extension")!
     static func openSettings() { NSWorkspace.shared.open(settingsURL) }
 
-    #if !APPSTORE
     /// 当前系统该角的动作代码（0/1 = 无，10 = 关闭显示器，13 = 锁定屏幕 …）
     static func action(at corner: HotCornerPosition) -> Int? {
         guard let key = corner.dockKey else { return nil }
@@ -502,7 +501,6 @@ enum SystemHotCorner {
         k.arguments = ["Dock"]
         try? k.run()
     }
-    #endif
 }
 
 // MARK: - 全局快捷键（Carbon，无需任何权限）
@@ -565,13 +563,11 @@ enum DisplaySleep {
     }
     private static func request() {
         // Apple 芯片上 IODisplayWrangler 的 IORequestIdle 返回成功但不起作用（2026-12-02 实测），只能用 pmset。
-        // App Store 版在沙盒里不能运行 pmset，退回黑屏。
-        #if !APPSTORE
+        // pmset 运行失败时退回黑屏。
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         p.arguments = ["displaysleepnow"]
         if (try? p.run()) != nil { return }
-        #endif
         Blackout.shared.toggle()
     }
 }

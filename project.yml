@@ -22,37 +22,8 @@ settings:
     SWIFT_EMIT_LOC_STRINGS: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
 targets:
-  # App Store 版：沙盒、只用公开 API（画面全黑 → mini-LED 分区背光熄灭）
+  # 2026-12-06 起只有官网 / GitHub 直装版（App Store 版已删除，旧配置见 历史备份/2026-12-06-删除App Store版前/）
   PanelRest:
-    type: application
-    platform: macOS
-    sources:
-      - path: Sources
-        excludes:
-          - "Private/**"   # 私有 API（断开显示器）只进直装版
-      - path: Resources
-        excludes:
-          - Info.plist
-          - "*.entitlements"
-    settings:
-      base:
-        CODE_SIGN_ENTITLEMENTS: Resources/PanelRest-AppStore.entitlements
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APPSTORE
-        CODE_SIGN_STYLE: Automatic
-      configs:
-        Debug:
-          CODE_SIGN_IDENTITY: Apple Development
-        Release:
-          CODE_SIGN_IDENTITY: Apple Development   # 自动签名：归档用开发证书，导出上传时 Xcode 换成发布证书
-    dependencies:
-      - target: PanelRestControls
-      - sdk: AppKit.framework
-      - sdk: Carbon.framework
-      - sdk: ServiceManagement.framework
-      - sdk: IOKit.framework
-      - sdk: SystemConfiguration.framework
-  # 直装版（自用 / 官网分发）：额外把显示器背光亮度调到 0，可一键替换系统触发角
-  PanelRestDirect:
     type: application
     platform: macOS
     sources:
@@ -64,7 +35,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: PanelRest
-        CODE_SIGN_ENTITLEMENTS: Resources/PanelRest-Direct.entitlements
+        CODE_SIGN_ENTITLEMENTS: Resources/PanelRest.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Private/PanelRest-Bridging.h
         CODE_SIGN_STYLE: Manual
       configs:
@@ -76,35 +47,14 @@ targets:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
           OTHER_CODE_SIGN_FLAGS: --timestamp
     dependencies:
-      - target: PanelRestControlsDirect
+      - target: PanelRestControls
       - sdk: AppKit.framework
       - sdk: Carbon.framework
       - sdk: ServiceManagement.framework
       - sdk: IOKit.framework
       - sdk: SystemConfiguration.framework
-  # 控制中心按钮（WidgetKit 扩展，macOS 26+）。两个版本签名方式不同，所以分两个 target，源码相同
+  # 控制中心按钮（WidgetKit 扩展，macOS 26+）
   PanelRestControls:
-    type: app-extension
-    platform: macOS
-    deploymentTarget: "26.0"
-    sources:
-      - path: Controls
-        excludes: ["Info.plist", "*.entitlements"]
-      - path: Resources/Localizable.xcstrings
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.denis.panelrest.controls
-        PRODUCT_NAME: PanelRestControls
-        INFOPLIST_FILE: Controls/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Controls/Controls.entitlements
-        CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_IDENTITY: Apple Development
-        SKIP_INSTALL: YES
-    dependencies:
-      - sdk: WidgetKit.framework
-      - sdk: SwiftUI.framework
-      - sdk: AppIntents.framework
-  PanelRestControlsDirect:
     type: app-extension
     platform: macOS
     deploymentTarget: "26.0"
@@ -132,14 +82,6 @@ schemes:
     build:
       targets:
         PanelRest: all
-    run:
-      config: Debug
-    archive:
-      config: Release
-  PanelRestDirect:
-    build:
-      targets:
-        PanelRestDirect: all
     run:
       config: Release
     archive:

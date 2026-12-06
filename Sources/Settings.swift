@@ -75,9 +75,8 @@ final class Settings: ObservableObject {
 
     private init() {
         onboardingDone = d.bool(forKey: K.onboardingDone)
-        // App Store 审核 2.4.5：开机自启必须由用户自己打开；直装版默认开启
-        launchAtLogin = d.object(forKey: K.launchAtLogin) as? Bool ?? !Edition.isAppStore
-        // 两个版本都默认显示菜单栏图标：没有 Dock 图标，这是找到设置 / 退出的入口（2026-11-14 用户要求）
+        launchAtLogin = d.object(forKey: K.launchAtLogin) as? Bool ?? true   // 默认开机自启
+        // 默认显示菜单栏图标：没有 Dock 图标，这是找到设置 / 退出的入口（2026-11-14 用户要求）
         showMenuBarIcon = d.object(forKey: K.showMenuBarIcon) as? Bool ?? true
         displayName = d.string(forKey: K.displayName) ?? Settings.defaultDisplayName()
         shortcut1 = Settings.load(d, K.shortcut1) ?? Shortcut(keyCode: kVK_ANSI_B, modifiers: controlKey | optionKey | cmdKey, label: "⌃⌥⌘B")
@@ -136,16 +135,8 @@ final class Settings: ObservableObject {
         onboardingDone = keepOnboarding; totalDarkSeconds = total
     }
     private static func freshValues() -> (launchAtLogin: Bool, showMenuBarIcon: Bool, s1: Shortcut, s2: Shortcut) {
-        (!Edition.isAppStore, true,
+        (true, true,
          Shortcut(keyCode: kVK_ANSI_B, modifiers: controlKey | optionKey | cmdKey, label: "⌃⌥⌘B"),
          Shortcut(keyCode: kVK_Escape, modifiers: cmdKey, label: "⌘Esc"))
     }
-}
-
-enum Edition {
-    #if APPSTORE
-    static let isAppStore = true
-    #else
-    static let isAppStore = false
-    #endif
 }
