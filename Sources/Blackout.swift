@@ -225,8 +225,8 @@ final class PanelDetach {
     func reattach(done: @escaping () -> Void) {
         wantDetached = false
         q.async { [self] in
-            reattachOnQueue()
-            DispatchQueue.main.async(execute: done)
+            // 真实显示器一上线就开始渐亮；撤替身在后面做（停用替身偶尔被系统卡住约 10 秒，等其他 App 确认换屏）
+            reattachOnQueue(onRealActive: { DispatchQueue.main.async(execute: done) })
         }
     }
 
@@ -236,17 +236,39 @@ final class PanelDetach {
         q.sync { reattachOnQueue() }
     }
 
-    private func reattachOnQueue() {
+    private func reattachOnQueue(onRealActive: (() -> Void)? = nil) {
         lock.lock(); let ids = _detached; lock.unlock()
-        guard !ids.isEmpty else { virtuals.removeAll(); return }
+        guard !ids.isEmpty else { virtuals.removeAll(); onRealActive?(); return }
         let t = Date()
+        // 接回分三步（2026-12-13）：① 启用真实显示器，等它上线（这时就开始渐亮）；② 单独一次配置停用替身，
+        // 窗口由系统正常搬回真实显示器，各 App 收到换屏通知；③ 销毁已停用的替身，不再改变布局。
+        // 以前 ① 之后直接销毁仍在用的替身：AppKit 报「layout change without notification」，
+        // IINA 还在查已销毁的替身，接回后画面会静止。
+        // 不能把 ① ② 合成一次配置：同时停用唯一在用的替身，实测 XDR 没被启用、只剩系统的 1920×1080 占位屏（黑屏）。
         var c: CGDisplayConfigRef?
         CGBeginDisplayConfiguration(&c)
         for id in ids { _ = PRConfigureDisplayEnabled(c!, id, true) }
         CGCompleteDisplayConfiguration(c, .forAppOnly)
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline, !ids.allSatisfy({ CGDisplayIsActive($0) != 0 }) { usleep(10_000) }
-        virtuals.removeAll()                            // 真实显示器回来了再撤掉替身，窗口留在原位
+        if debugInput { print(String(format: "panel reattach: real active=%d at %.2fs", ids.allSatisfy({ CGDisplayIsActive($0) != 0 }) ? 1 : 0, Date().timeIntervalSince(t))) }
+        if !ids.allSatisfy({ CGDisplayIsActive($0) != 0 }) {
+            // 保险：没上线就永久启用（和看守进程同一招），绝不让屏幕黑着回不来
+            Self.enablePermanently(ids)
+            let d2 = Date().addingTimeInterval(5)
+            while Date() < d2, !ids.allSatisfy({ CGDisplayIsActive($0) != 0 }) { usleep(10_000) }
+        }
+        onRealActive?()
+        if ids.allSatisfy({ CGDisplayIsActive($0) != 0 }), !virtuals.isEmpty {
+            var c2: CGDisplayConfigRef?
+            CGBeginDisplayConfiguration(&c2)
+            for v in virtuals { _ = PRConfigureDisplayEnabled(c2!, v.displayID, false) }
+            CGCompleteDisplayConfiguration(c2, .forAppOnly)
+            let d3 = Date().addingTimeInterval(2)
+            while Date() < d3, virtuals.contains(where: { CGDisplayIsActive($0.displayID) != 0 }) { usleep(10_000) }
+            if debugInput { print(String(format: "panel reattach: virtual off at %.2fs", Date().timeIntervalSince(t))) }
+        }
+        virtuals.removeAll()
         lock.lock(); _detached = []; lock.unlock()
         stopGuard()
         if debugInput { print(String(format: "panel reattach %.2fs", Date().timeIntervalSince(t))) }
