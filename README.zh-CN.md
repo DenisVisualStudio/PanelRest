@@ -38,7 +38,7 @@ PanelRest 的做法不一样：显示器保持连接，Mac 保持唤醒，只是
 
 ## 功能
 
-- **一键纯黑**：用快捷键 `⌃⌥⌘B` 或 `⌘Esc`（都可自定义）、触发角，或者空闲一段时间后自动黑屏。看视频时（Safari、Chrome 里的 YouTube，IINA、QuickTime 等）不会自动黑屏。
+- **一键纯黑**：用快捷键 `⌃⌥⌘B` 或 `⌘Esc`（都可自定义）、触发角，或者空闲一段时间后自动黑屏。看视频时（Safari、Chrome 里的 YouTube，IINA、QuickTime 等）不会自动黑屏，除非连续 4 小时没人碰过电脑。
 - **只认真人**：AI 代理、远程控制、脚本发出的模拟鼠标键盘事件一律不理会；你亲手碰第一下，屏幕就亮。
 - **平滑渐变**：默认 0.3 秒熄灭、0.5 秒点亮，都可以调；渐亮途中再按快捷键，会立刻掉头变回黑屏。
 - **黑屏期间 Mac 不睡眠**，AI 和下载不会中断。
@@ -78,7 +78,7 @@ PanelRest 的做法不一样：显示器保持连接，Mac 保持唤醒，只是
   - 只监听不拦截的 `CGEventTap` 读取 `eventSourceUnixProcessID`。硬件事件的进程号是 0，模拟事件带着发出它的进程号。
   - 再由 `IOHIDManager` 确认 0.5 秒内真的有物理设备发出信号。虚拟设备（`Transport = Virtual`）不算；苹果触控板的触摸走厂商页 `0xFF00`，也算在内，所以轻扫一下就能唤醒。
 - **AI 触发不了的触发角**：光标必须停在最后一次*真实*移动留下的位置；程序移动过光标后的 1 秒内，触发角不响应。
-- **满 1 分钟后真正待机**：全黑满 60 秒后，用私有 `CGVirtualDisplay` 建一块同尺寸的虚拟显示器，再把真实显示器断开（`CGSConfigureDisplayEnabled`）。显示器收不到画面信号，和显示器睡眠一样；AI 在虚拟显示器上照常工作。碰一下真实的输入设备就接回。断开期间万一 PanelRest 意外退出，看守进程会把显示器接回。关闭方法：`defaults write com.denis.panelrest detachPanel -bool false`。
+- **满 1 分钟后真正待机**：全黑满 60 秒后，用私有 `CGVirtualDisplay` 建一块同尺寸的虚拟显示器，再把真实显示器断开（`CGSConfigureDisplayEnabled`）。显示器收不到画面信号，和显示器睡眠一样；AI 在虚拟显示器上照常工作。碰一下真实的输入设备就接回。待机中显示器如果被别的程序重新点亮，PanelRest 会发现并再次断开。断开期间万一 PanelRest 意外退出，看守进程会把显示器接回。关闭方法：`defaults write com.denis.panelrest detachPanel -bool false`。
 - **背光调到最低**：黑屏期间用私有框架 `DisplayServices` 把背光调到最低。
 - **不睡眠**：黑屏期间持有 `PreventUserIdleDisplaySleep` 电源断言。
 - **控制中心**：用 WidgetKit 的 `ControlWidgetButton` 扩展实现。App 在运行时发 Darwin 通知，不在运行时打开 `panelrest://blackout`。

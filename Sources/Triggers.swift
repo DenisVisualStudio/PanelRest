@@ -578,6 +578,8 @@ final class IdleWatcher {
     private var timer: Timer?
     private var firedForThisIdle = false
     private var lastBlockedAt = Date.distantPast
+    /// 播放视频最多能把自动黑屏推迟到「无人操作」多久（秒，默认 4 小时，长过任何一部电影）
+    private static var maxPlayback: Double { UserDefaults.standard.object(forKey: "maxPlaybackSeconds") as? Double ?? 4 * 3600 }
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
     }
@@ -585,7 +587,8 @@ final class IdleWatcher {
         let s = Settings.shared
         guard s.idleAutoBlackout else { return }
         // 播放视频、演示等期间系统也不会关屏：同样当作「有人在看」，结束后重新计时
-        if !Blackout.shared.active && Self.otherAppKeepsDisplayOn() { lastBlockedAt = Date() }
+        // 但人已经几小时没碰过电脑（看着睡着了、循环播放）就不再等，免得整夜亮着（2026-12-22 加）
+        if !Blackout.shared.active, RealInput.shared.secondsSinceActivity < Self.maxPlayback, Self.otherAppKeepsDisplayOn() { lastBlockedAt = Date() }
         // 「有人在用」宁可多算：物理设备信号、事件监听确认的输入任一条都算；
         // 两条监听都没看到而系统说有输入，也算；看不到键盘（没有输入监控权限）时直接看系统空闲时间。
         let r = RealInput.shared

@@ -1,5 +1,10 @@
 import AppKit
 import IOKit.pwr_mgt
+import os
+
+/// 待机的开始 / 结束 / 异常记进系统日志，事后能查显示器到底休息了多久：
+/// /usr/bin/log show --last 1d --predicate 'subsystem == "com.denis.panelrest"'
+let standbyLog = Logger(subsystem: "com.denis.panelrest", category: "standby")
 
 // MARK: - 背光亮度（私有 DisplayServices）
 enum Backlight {
@@ -113,6 +118,10 @@ final class PanelDetach {
     /// 全黑多少秒后断开（默认 60 秒）：这之前唤醒是瞬间的，之后唤醒要等显示器重新接上
     static var delay: Double { UserDefaults.standard.object(forKey: "detachDelay") as? Double ?? 60 }
 
+    /// 断开失败后隔多久再试；显示器中途自己亮起来、收拾好以后隔多久重新断开（秒）
+    static var retryDelay: Double { UserDefaults.standard.object(forKey: "detachRetryDelay") as? Double ?? 300 }
+    static let settleDelay = 5.0
+
     /// 断开 / 接回会阻塞线程（显示器重新配置），放后台串行队列
     private let q = DispatchQueue(label: "com.denis.panelrest.detach")
     private let lock = NSLock()
@@ -215,6 +224,7 @@ final class PanelDetach {
                 virtuals = plan.map(\.v)
                 lock.lock(); _detached = plan.map(\.id); lock.unlock()
             }
+            standbyLog.notice("panel detach ok=\(ok, privacy: .public)")
             if debugInput { print(String(format: "panel detach ok=%d %.2fs", ok ? 1 : 0, Date().timeIntervalSince(t))) }
             if !wantDetached { reattachOnQueue() }      // 断开途中用户回来了：马上接回
             DispatchQueue.main.async { done(ok && self.wantDetached) }
@@ -227,6 +237,15 @@ final class PanelDetach {
         q.async { [self] in
             // 真实显示器一上线就开始渐亮；撤替身在后面做（停用替身偶尔被系统卡住约 10 秒，等其他 App 确认换屏）
             reattachOnQueue(onRealActive: { DispatchQueue.main.async(execute: done) })
+        }
+    }
+
+    /// 断开状态已经被外界打破（真实显示器又亮了）：接回并撤掉替身，全部做完才在主线程回调
+    func settle(done: @escaping () -> Void) {
+        wantDetached = false
+        q.async { [self] in
+            reattachOnQueue()
+            DispatchQueue.main.async(execute: done)
         }
     }
 
@@ -271,6 +290,7 @@ final class PanelDetach {
         virtuals.removeAll()
         lock.lock(); _detached = []; lock.unlock()
         stopGuard()
+        standbyLog.notice("panel reattached")
         if debugInput { print(String(format: "panel reattach %.2fs", Date().timeIntervalSince(t))) }
     }
 }
@@ -370,8 +390,49 @@ final class Blackout: ObservableObject {
         PanelDetach.shared.detach(targets) { [weak self] ok in
             guard let self else { return }
             self.detaching = false
-            // 没断开成功（虚拟显示器没起来等）：继续用全黑，并且不再反复尝试
-            if !ok, self.active, !self.waking { self.darkSince = .distantFuture }
+            // 没断开成功（虚拟显示器没起来等）：继续用全黑，过几分钟再试。
+            // 2026-12-22 改：以前失败一次就整晚不再试，显示器会一直带着视频信号全功率待命。
+            if !ok, self.active, !self.waking {
+                standbyLog.notice("detach failed, retry in \(Int(PanelDetach.retryDelay), privacy: .public)s")
+                self.darkSince = Date().addingTimeInterval(PanelDetach.retryDelay - PanelDetach.delay)
+            }
+        }
+    }
+
+    // MARK: 断开期间守着显示器（2026-12-22 加）
+    // 断开后显示器可能被系统或别的程序重新启用（重新插线、显示器断电再来电、BetterDisplay 之类），
+    // 以前断开后就不再检查，它会亮着桌面一直到有人回来。现在每秒看一次，连续两次都亮着就先压黑，再重新走一遍断开。
+    private var litTicks = 0
+    private var repairing = false
+    /// 断开期间又亮起来的目标显示器（重新插线后显示器号可能变，所以也按名字找）
+    private func litTargets() -> [CGDirectDisplayID] {
+        let named = Blackout.displays().filter { $0.name == Settings.shared.displayName }.map(\.id)
+        return Set(targets + named).filter { CGDisplayIsActive($0) != 0 }
+    }
+    private func watchDetached() {
+        guard !repairing else { return }
+        let lit = litTargets()
+        guard !lit.isEmpty else { litTicks = 0; return }
+        blacken(lit)
+        litTicks += 1
+        guard litTicks >= 2 else { return }
+        litTicks = 0
+        repairing = true
+        standbyLog.notice("display came back during standby, detaching again")
+        targets = Array(Set(targets + lit))   // 旧显示器号留着无妨：断开时只处理亮着的
+        // 先把旧的断开状态收拾干净（接回、撤替身），回到「全黑」阶段，再按正常流程断开
+        PanelDetach.shared.settle { [weak self] in
+            guard let self else { return }
+            self.repairing = false
+            guard self.active, !self.waking else { return }
+            self.darkSince = Date().addingTimeInterval(PanelDetach.settleDelay - PanelDetach.delay)
+            self.applyBlack()
+        }
+    }
+    private func blacken(_ ids: [CGDirectDisplayID]) {
+        for id in ids {
+            Backlight.set(id, 0)                                          // 背光调到最低
+            CGSetDisplayTransferByFormula(id, 0, 0, 1, 0, 0, 1, 0, 0, 1)  // 画面输出全黑 → mini-LED 分区熄灭
         }
     }
 
@@ -383,13 +444,11 @@ final class Blackout: ObservableObject {
         // 短暂离开回来唤醒不受影响，长时间黑屏才换省电。之后每 10 秒复查一次。
         reapplyCount += 1
         if PanelDetach.enabled {
-            if PanelDetach.shared.isDetached { return }           // 显示器已待机，不用再施加 gamma
+            if repairing { blacken(targets); return }
+            if PanelDetach.shared.isDetached { watchDetached(); return }   // 显示器已待机：只确认它没有自己亮起来
             if !detaching, !previewing, let t = darkSince, Date().timeIntervalSince(t) >= PanelDetach.delay { detachPanel() }
         } else if reapplyCount % 10 == 0, let t = darkSince, Date().timeIntervalSince(t) >= RefreshSaver.delay { lowerRefresh() }
-        for id in targets {
-            Backlight.set(id, 0)                                          // 背光调到最低
-            CGSetDisplayTransferByFormula(id, 0, 0, 1, 0, 0, 1, 0, 0, 1)  // 画面输出全黑 → mini-LED 分区熄灭
-        }
+        blacken(targets)
     }
 
     // MARK: 恢复
@@ -397,6 +456,7 @@ final class Blackout: ObservableObject {
         // 已在渐亮：不要因为手还在动就反复从头开始（以前每次移动都重启动画，越动越慢）
         guard active, !waking else { return }
         waking = true
+        repairing = false; litTicks = 0
         if debugInput { print("WAKE from:\n" + Thread.callStackSymbols.prefix(6).joined(separator: "\n")) }
         reapplyTimer?.invalidate(); reapplyTimer = nil
         darkSince = nil
